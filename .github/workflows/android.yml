@@ -1,0 +1,97 @@
+name: Build Yingka Android
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.2'
+          channel: stable
+          cache: true
+      - name: Verify sources and test
+        run: |
+          set -euo pipefail
+          test "$(stat -c %s android/app/src/main/assets/zhstandard/encoder.int8.onnx)" -gt 100000000
+          flutter pub get
+          flutter analyze --no-pub
+          flutter test --no-pub
+      - name: Build ARM64 APK
+        run: |
+          flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64 --dart-define=SMARTPHOTO_DEV_SERVICE=false
+      - name: Prepare update files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify "$apk"
+          package=$("$tools/aapt" dump badging "$apk" | sed -n '1p')
+          version=$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<< "$package")
+          code=$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<< "$package")
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          args=()
+          previous=$(gh api "repos/$GH_REPO/releases" --jq '[.[] | select(.draft == false and .prerelease == false)][0].tag_name // empty')
+          if [[ "$previous" == "v$version" ]]; then
+            echo "Already released $previous. Bump pubspec.yaml for the next release."
+            echo "PUBLISHED=true" >> "$GITHUB_ENV"
+          elif [[ -n "$previous" ]]; then
+            gh release download "$previous" -p 'Yingka-*-arm64.apk' -O previous.apk
+            old=$("$tools/aapt" dump badging previous.apk | sed -n "1s/.*versionCode='\([0-9]*\)'.*/\1/p")
+            test "$code" -gt "$old"
+            for file in previous.apk "$apk"; do
+              "$tools/apksigner" verify --print-certs "$file" | grep 'certificate SHA-256 digest' > "$file.cert"
+            done
+            cmp previous.apk.cert "$apk.cert"
+            args+=(--base previous.apk)
+          fi
+          python3 scripts/prepare_release.py "$apk" "$version" "$code" "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yingka-arm64
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+      - name: Publish verified APK and update manifest
+        if: github.ref == 'refs/heads/master' && env.PUBLISHED != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --json isDraft --jq '.isDraft' | grep -qx true; then
+            test "$(gh release view "$TAG" --json targetCommitish --jq '.targetCommitish')" = "$GITHUB_SHA"
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --draft --title "樱咔 $TAG" --notes 'Android ARM64 · 公开测试签名。首次安装请下载 APK，应用内更新会自动选择适用的更新包。'
+          fi
+          for file in dist/*; do
+            digest=$(gh api "repos/$GH_REPO/releases" | jq -r --arg tag "$TAG" --arg name "$(basename "$file")" '.[] | select(.tag_name == $tag) | .assets[] | select(.name == $name) | .digest')
+            test "$digest" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+          done
+          gh release edit "$TAG" --draft=false --latest
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$TAG"

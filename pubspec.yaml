@@ -1,0 +1,53 @@
+name: smart_photo_camera
+description: 给普通人用的智能拍照相机。
+publish_to: none
+version: 0.1.25+26
+
+environment:
+  sdk: ^3.12.0
+  flutter: '>=3.44.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  camera: ^0.11.4
+  camera_android_camerax: 0.6.30
+  camera_platform_interface: ^2.13.0
+  google_mlkit_face_detection: ^0.13.2
+  image: ^4.9.1
+  path_provider: 2.1.6
+  image_picker: 1.2.2
+  http: ^1.6.0
+  crypto: ^3.0.8
+  google_mlkit_pose_detection: 0.14.1
+  flutter_secure_storage: ^9.2.4
+  file_selector: 1.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+  shaders:
+    - shaders/beauty.frag
+    - shaders/lut.frag
+  fonts:
+    - family: PhotoHeading
+      fonts:
+        - asset: assets/fonts/NotoSerifSC.ttf
+    - family: PreviewChinese
+      fonts:
+        - asset: assets/fonts/NotoSansSC.ttf
+  assets:
+    - assets/icons/
+    - assets/images/reference-v2/
+    - assets/images/blossom-paper.jpg
+    - assets/images/update-camera.jpg
+    - assets/images/accent-blossom.webp
+    - assets/images/portrait-cover.jpg
+    - assets/images/badge-inspiration-pearl.webp
+    - assets/images/button-camera-pearl.webp
+    - assets/images/chip-selected-pearl.webp
+    - assets/images/chip-idle-pearl.webp
