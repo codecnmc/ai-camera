@@ -38,7 +38,6 @@ migrate_working_dir/
 /web-preview/
 /scripts/start-dev-service.ps1
 /android/app/src/main/assets/zh14/
-/AGENTS.md
 /dist/
 
 # Symbolication and obfuscation
