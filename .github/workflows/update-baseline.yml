@@ -1,0 +1,85 @@
+name: Build 0.1.24 update test and backfill 0.1.25 delta
+on:
+  push:
+    tags: ['v0.1.24-test']
+permissions:
+  contents: write
+concurrency: android-release
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.2'
+          channel: stable
+          cache: true
+      - name: Build test baseline with the repository test signature
+        run: |
+          set -euo pipefail
+          test "$(stat -c %s android/app/src/main/assets/zhstandard/encoder.int8.onnx)" -gt 100000000
+          flutter pub get
+          flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64 --build-name=0.1.24 --build-number=25 --dart-define=SMARTPHOTO_DEV_SERVICE=false
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk Yingka-0.1.24-arm64.apk
+      - name: Verify signed APKs and generate delta against the published target
+        run: |
+          set -euo pipefail
+          base=Yingka-0.1.24-arm64.apk
+          target=Yingka-0.1.25-arm64.apk
+          gh release download v0.1.25 -p "$target" -p yingka.json
+          echo "3e13801000f6dd00275e70eb846e6db33dd0bbe4682b012b8bf9300259e1273f  $target" | sha256sum -c -
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          for file in "$base" "$target"; do
+            "$tools/apksigner" verify --print-certs "$file" | grep 'certificate SHA-256 digest' > "$file.cert"
+            "$tools/aapt" dump badging "$file" | sed -n '1p' > "$file.info"
+          done
+          cmp "$base.cert" "$target.cert"
+          grep "name='app.smartphoto.smart_photo_camera' versionCode='2025' versionName='0.1.24'" "$base.info"
+          grep "name='app.smartphoto.smart_photo_camera' versionCode='2026' versionName='0.1.25'" "$target.info"
+          python3 scripts/prepare_release.py "$target" 0.1.25 2026 --base "$base"
+          cat > check_delta.dart <<'DART'
+          import 'dart:io';
+          import 'dart:convert';
+          import 'lib/update_package.dart';
+          Future<void> main() async {
+            final data=jsonDecode(File('dist/yingka.json').readAsStringSync());
+            final base=File('Yingka-0.1.24-arm64.apk');
+            final patch=File('dist/Yingka-0.1.25-arm64.delta');
+            final out=File('verified.apk');
+            if(await fileHash(base)!=data['base'] || patch.lengthSync()>=data['size']) throw Exception('Invalid baseline');
+            restoreApk(base,patch,out,data['operations'],data['size']);
+            if(await fileHash(out)!=data['sha256']) throw Exception('Invalid APK');
+          }
+          DART
+          dart check_delta.dart
+          cmp verified.apk "$target"
+      - name: Publish test APK and attach verified delta to stable release
+        run: |
+          set -euo pipefail
+          base=Yingka-0.1.24-arm64.apk
+          patch=Yingka-0.1.25-arm64.delta
+          if gh release view v0.1.24-test >/dev/null 2>&1; then
+            gh release download v0.1.24-test -p "$base" -O published.apk
+            cmp published.apk "$base"
+          else
+            gh release create v0.1.24-test "$base" --verify-tag --prerelease --latest=false --title '樱咔 v0.1.24 · 增量更新测试基包' --notes '从 v0.1.25 源码构建的低版本测试包，使用公开测试签名。安装后进入设置，点击检查更新，验证升级到 v0.1.25。请在未安装更高版本的测试设备或模拟器上使用。'
+          fi
+          gh release upload v0.1.25 "dist/$patch" --clobber
+          gh release download v0.1.25 -p "$patch" -O published.delta
+          cmp "dist/$patch" published.delta
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.1.25
+          gh release upload v0.1.25 dist/yingka.json --clobber
+          gh release download v0.1.25 -p yingka.json -O published.json
+          cmp dist/yingka.json published.json
